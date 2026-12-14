@@ -3,7 +3,7 @@ name: Prepare upstream temp-mail release
 on:
   workflow_dispatch:
   schedule:
-    - cron: "23 1 * * 1"
+    - cron: "23 1 * * *"
   push:
     branches: [dot/temp-mail-release-preflight]
     paths: [".github/workflows/temp-mail-release-preflight.yml"]
