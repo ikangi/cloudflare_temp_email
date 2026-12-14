@@ -1,12 +1,6 @@
 name: Deploy Backend
 
 on:
-  workflow_run:
-    workflows: [Upstream Sync]
-    types: [completed]
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
 
 jobs:
