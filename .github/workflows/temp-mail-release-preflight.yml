@@ -1,0 +1,87 @@
+name: Prepare upstream temp-mail release
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 1 * * 1"
+  push:
+    branches: [dot/temp-mail-release-preflight]
+    paths: [".github/workflows/temp-mail-release-preflight.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: temp-mail-release-preflight
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Verify and package upstream release files
+        id: release
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import shutil
+          import urllib.request
+          import zipfile
+
+          repo = "dreamhunter2333/cloudflare_temp_email"
+          api_url = f"https://api.github.com/repos/{repo}/releases/latest"
+          req = urllib.request.Request(api_url, headers={
+              "Accept": "application/vnd.github+json", "User-Agent": "temp-mail-release-preflight",
+          })
+          with urllib.request.urlopen(req, timeout=30) as response:
+              release = json.load(response)
+          tag = release["tag_name"]
+          if release["draft"] or release["prerelease"] or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
+              raise SystemExit(f"Not a stable upstream release: {tag!r}")
+
+          out = Path("release-assets")
+          out.mkdir()
+          checks = []
+          for name in ("worker.js", "frontend.zip"):
+              matches = [item for item in release["assets"] if item["name"] == name]
+              if len(matches) != 1:
+                  raise SystemExit(f"Expected exactly one upstream asset named {name}")
+              asset = matches[0]
+              url = f"https://github.com/{repo}/releases/download/{tag}/{name}"
+              if asset["browser_download_url"] != url or not 0 < asset["size"] <= 50 * 1024 * 1024:
+                  raise SystemExit(f"Unexpected source or size for {name}")
+              digest = asset.get("digest", "")
+              if not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+                  raise SystemExit(f"Missing SHA-256 for {name}; verify the release manually")
+              local = out / name
+              with urllib.request.urlopen(url, timeout=60) as response, local.open("wb") as target:
+                  shutil.copyfileobj(response, target)
+              with local.open("rb") as data:
+                  actual = hashlib.file_digest(data, "sha256").hexdigest()
+              if local.stat().st_size != asset["size"] or digest != "sha256:" + actual:
+                  raise SystemExit(f"Checksum or size mismatch for {name}")
+              checks.append(f"{actual}  {name}")
+
+          with zipfile.ZipFile(out / "frontend.zip") as archive:
+              if "index.html" not in archive.namelist() or archive.testzip() is not None:
+                  raise SystemExit("Pages archive is not a valid frontend upload")
+          (out / "SHA256SUMS").write_text("\n".join(checks) + "\n")
+          (out / "RELEASE.txt").write_text(f"{tag}\nhttps://github.com/{repo}/releases/tag/{tag}\n")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              output.write(f"tag={tag}\n")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write(f"Verified official assets for [{tag}](https://github.com/{repo}/releases/tag/{tag}).\n\n")
+              summary.write("No Cloudflare access, deployment or database migration performed. Review migration notes and configure the Pages API base before deploying.\n")
+          PY
+      - name: Save verified upstream assets
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: temp-mail-${{ steps.release.outputs.tag }}
+          path: release-assets/
+          retention-days: 7
+          if-no-files-found: error
